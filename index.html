@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>까마귀 슈팅</title>
+<title>궤궤크로우</title>
 <style>
   html,body{margin:0;height:100%;background:#111;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
   canvas{display:block;margin:0 auto}
@@ -33,6 +33,7 @@ function reset() {
         shots: [], foes: [], bullets: [], sparks: [], items: [] };
 }
 reset(); S.mode = 'title';
+const BTN = { x: W / 2 - 80, y: H / 2 + 10, w: 160, h: 52 };
 const clouds = Array.from({length: 6}, () => ({ x: Math.random() * W, y: Math.random() * H, s: 20 + Math.random() * 30 }));
 
 function start() {
@@ -48,6 +49,11 @@ addEventListener('keyup', e => { keys[e.key] = false; });
 // touch/mouse: relative drag so the finger never covers the crow
 let drag = null;
 cv.addEventListener('pointerdown', e => {
+  if (S.mode === 'title') {  // title screen: only the start button starts the game
+    const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height;
+    if (x >= BTN.x && x <= BTN.x + BTN.w && y >= BTN.y && y <= BTN.y + BTN.h) start();
+    return;
+  }
   if (S.mode !== 'play') { start(); return; }
   drag = { x: e.clientX, y: e.clientY };
   cv.setPointerCapture(e.pointerId);
@@ -264,7 +270,13 @@ function draw() {
   }
   if (S.warn > 0 && Math.floor(S.warn * 4) % 2) text('⚠ 보스 출현 ⚠', H / 2 - 120, 28);
 
-  if (S.mode === 'title') { text('까마귀 슈팅', H / 2 - 40, 40); text('탭 또는 스페이스로 시작', H / 2 + 10, 18); text('드래그 / 방향키로 이동', H / 2 + 36, 14); }
+  if (S.mode === 'title') {
+    text('궤궤크로우', H / 2 - 50, 44);
+    ctx.fillStyle = '#1b1b24'; ctx.fillRect(BTN.x, BTN.y, BTN.w, BTN.h);
+    ctx.strokeStyle = '#f5a623'; ctx.lineWidth = 3; ctx.strokeRect(BTN.x, BTN.y, BTN.w, BTN.h);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 22px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('시작하기', W / 2, BTN.y + 34);
+    text('드래그 / 방향키로 이동', BTN.y + BTN.h + 34, 14);
+  }
   if (S.mode === 'over') { text('게임 오버', H / 2 - 30, 40); text(`점수 ${S.score}`, H / 2 + 10, 22); if (S.overT >= 0.8) text('탭해서 다시 시작', H / 2 + 46, 18); }
 }
 
