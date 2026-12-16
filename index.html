@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>까마귀 슈팅</title>
+<style>
+  html,body{margin:0;height:100%;background:#111;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+  canvas{display:block;margin:0 auto}
+</style>
+</head>
+<body>
+<canvas id="c" width="360" height="640"></canvas>
+<script>
+const W = 360, H = 640;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+function fit() { const s = Math.min(innerWidth / W, innerHeight / H); cv.style.width = W * s + 'px'; cv.style.height = H * s + 'px'; }
+addEventListener('resize', fit); fit();
+
+const hit = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2 < (a.r + b.r) ** 2;
+console.assert(hit({x:0,y:0,r:5}, {x:9,y:0,r:5}) && !hit({x:0,y:0,r:5}, {x:11,y:0,r:5}), 'hit() broken');
+
+let best = +localStorage.getItem('crowBest') || 0;
+let S;
+const FIRST_BOSS = location.search.includes('boss') ? 3 : 45;  // ?boss in the URL = boss in 3s, for testing
+// power level -> shots as [x offset, angle]
+const SPREAD = [null, [[0, 0]], [[-6, 0], [6, 0]], [[0, 0], [-6, -0.15], [6, 0.15]],
+                [[-5, 0], [5, 0], [-8, -0.18], [8, 0.18], [0, 0]]];
+function reset() {
+  S = { mode: 'play', t: 0, score: 0, lives: 3, spawn: 1, overT: 0, power: 1,
+        nextBoss: FIRST_BOSS, bossCount: 0, warn: 0,
+        p: { x: W / 2, y: H - 100, r: 6, inv: 2, cd: 0 },  // r is the small hitbox, not the sprite size
+        shots: [], foes: [], bullets: [], sparks: [], items: [] };
+}
+reset(); S.mode = 'title';
+const clouds = Array.from({length: 6}, () => ({ x: Math.random() * W, y: Math.random() * H, s: 20 + Math.random() * 30 }));
+
+function start() {
+  if (S.mode === 'play' || (S.mode === 'over' && S.overT < 0.8)) return;  // delay so a panicked tap doesn't skip the game-over screen
+  reset();
+}
+
+// keyboard
+const keys = {};
+addEventListener('keydown', e => { keys[e.key] = true; if (e.key === ' ' || e.key === 'Enter') start(); });
+addEventListener('keyup', e => { keys[e.key] = false; });
+
+// touch/mouse: relative drag so the finger never covers the crow
+let drag = null;
+cv.addEventListener('pointerdown', e => {
+  if (S.mode !== 'play') { start(); return; }
+  drag = { x: e.clientX, y: e.clientY };
+  cv.setPointerCapture(e.pointerId);
+});
+cv.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const k = W / cv.clientWidth;
+  S.p.x += (e.clientX - drag.x) * k;  // incremental, so clamping at the edge doesn't leave a dead zone
+  S.p.y += (e.clientY - drag.y) * k;
+  drag.x = e.clientX; drag.y = e.clientY;
+});
+const endDrag = () => { drag = null; };
+cv.addEventListener('pointerup', endDrag);
+cv.addEventListener('pointercancel', endDrag);
+
+function spawnFoe() {
+  const x = 30 + Math.random() * (W - 60), roll = Math.random();
+  if (S.t > 10 && roll < 0.25) S.foes.push({ type: 'shooter', x, y: -20, r: 18, hp: 4, vy: 60, cd: 1, score: 400 });
+  else if (roll < 0.6) S.foes.push({ type: 'zig', x, x0: x, y: -20, r: 12, hp: 1, vy: 100, age: 0, score: 150 });
+  else S.foes.push({ type: 'straight', x, y: -20, r: 14, hp: 1, vy: 120 + S.t * 1.5, score: 100 });
+}
+
+function spawnBoss() {
+  S.bossCount++;
+  const hp = 150 + 100 * (S.bossCount - 1);
+  S.foes.push({ type: 'boss', x: W / 2, y: -30, r: 40, hp, maxHp: hp, vy: 0, age: 0, cd: 2, cd2: 3, score: 5000 * S.bossCount });
+  S.nextBoss = Infinity;  // re-armed when this boss dies
+  S.warn = 2;
+}
+
+function fan(x, y, a0, n, step, v) {
+  for (let i = 0; i < n; i++) {
+    const a = a0 + (i - (n - 1) / 2) * step;
+    S.bullets.push({ x, y, r: 4, vx: Math.cos(a) * v, vy: Math.sin(a) * v });
+  }
+}
+
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = 40 + Math.random() * 120;
+    S.sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5, color });
+  }
+}
+
+function update(dt) {
+  for (const c of clouds) { c.y += 40 * dt; if (c.y > H + 40) { c.y = -40; c.x = Math.random() * W; } }
+  for (const s of S.sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.life -= dt; }
+  S.sparks = S.sparks.filter(s => s.life > 0);
+  if (S.mode === 'over') { S.overT += dt; return; }
+  if (S.mode !== 'play') return;
+
+  S.t += dt;
+  const p = S.p, sp = 260 * dt;
+  if (keys.ArrowLeft || keys.a) p.x -= sp;
+  if (keys.ArrowRight || keys.d) p.x += sp;
+  if (keys.ArrowUp || keys.w) p.y -= sp;
+  if (keys.ArrowDown || keys.s) p.y += sp;
+  p.x = Math.max(16, Math.min(W - 16, p.x));
+  p.y = Math.max(24, Math.min(H - 24, p.y));
+  p.inv -= dt;
+
+  // auto-fire (mobile has no spare finger for a fire button)
+  if ((p.cd -= dt) <= 0) {
+    for (const [dx, a] of SPREAD[S.power]) S.shots.push({ x: p.x + dx, y: p.y - 20, r: 4, vx: Math.sin(a) * 520, vy: -Math.cos(a) * 520 });
+    p.cd = 0.12;
+  }
+  for (const s of S.shots) { s.x += s.vx * dt; s.y += s.vy * dt; }
+
+  const boss = S.foes.find(f => f.type === 'boss');
+  S.warn -= dt;
+  if (!boss && S.t >= S.nextBoss) spawnBoss();
+  if (!boss && (S.spawn -= dt) <= 0) { spawnFoe(); S.spawn = Math.max(0.25, 1.1 - S.t * 0.01); }  // no small fry during boss
+
+  for (const f of S.foes) {
+    f.y += f.vy * dt;
+    if (f.type === 'zig') { f.age += dt; f.x = f.x0 + Math.sin(f.age * 3) * 60; }
+    if (f.type === 'shooter' && (f.cd -= dt) <= 0 && f.y > 0) {
+      const a = Math.atan2(p.y - f.y, p.x - f.x);
+      S.bullets.push({ x: f.x, y: f.y, r: 4, vx: Math.cos(a) * 180, vy: Math.sin(a) * 180 });
+      f.cd = 1.5;
+    }
+    if (f.type === 'boss') {
+      f.age += dt;
+      if (f.y < 120) f.y += 40 * dt;
+      else {
+        f.x = W / 2 + Math.sin(f.age * 0.8) * 110;
+        const aim = Math.atan2(p.y - f.y, p.x - f.x);
+        if ((f.cd -= dt) <= 0) { fan(f.x, f.y + 20, aim, 3 + S.bossCount * 2, 0.2, 200); f.cd = 1.2; }
+        if ((f.cd2 -= dt) <= 0) { fan(f.x, f.y, f.age, 12 + 4 * S.bossCount, Math.PI * 2 / (12 + 4 * S.bossCount), 130); f.cd2 = 3; }
+      }
+    }
+  }
+  for (const it of S.items) {
+    it.y += 70 * dt;
+    if (hit({ x: p.x, y: p.y, r: 16 }, it)) {  // generous pickup radius vs. the tiny damage hitbox
+      it.dead = true;
+      if (S.power < 4) S.power++; else S.score += 500;
+    }
+  }
+  for (const b of S.bullets) { b.x += b.vx * dt; b.y += b.vy * dt; }
+
+  for (const s of S.shots) for (const f of S.foes) {
+    if (s.dead || f.hp <= 0 || !hit(s, f)) continue;
+    s.dead = true; f.hp--;
+    if (f.hp > 0) { burst(s.x, s.y, '#fff', 3); continue; }
+    S.score += f.score;
+    if (f.type === 'boss') {
+      burst(f.x, f.y, '#ffcc33', 60);
+      S.bullets = [];
+      S.items.push({ x: f.x - 20, y: f.y, r: 10 }, { x: f.x + 20, y: f.y, r: 10 });
+      S.nextBoss = S.t + 60;
+    } else {
+      burst(f.x, f.y, '#ffcc33', 14);
+      if (f.type === 'shooter' || Math.random() < 0.06) S.items.push({ x: f.x, y: f.y, r: 10 });
+    }
+  }
+
+  if (p.inv <= 0) {
+    const killer = S.foes.find(f => f.hp > 0 && hit(p, f)) || S.bullets.find(b => hit(p, b));
+    if (killer) {
+      if (killer.type !== 'boss') { killer.hp = 0; killer.dead = true; }  // ramming the boss hurts only you
+      burst(p.x, p.y, '#333', 20);
+      S.power = Math.max(1, S.power - 1);
+      S.bullets = [];  // grace: clear the screen so the respawn isn't an instant second hit
+      if (--S.lives <= 0) {
+        S.mode = 'over';
+        if (S.score > best) { best = S.score; localStorage.setItem('crowBest', best); }
+      } else p.inv = 2;
+    }
+  }
+
+  const on = o => !o.dead && o.y > -40 && o.y < H + 40 && o.x > -40 && o.x < W + 40;
+  S.shots = S.shots.filter(on);
+  S.bullets = S.bullets.filter(on);
+  S.foes = S.foes.filter(f => f.hp > 0 && on(f));
+  S.items = S.items.filter(on);
+}
+
+function crow(x, y, t) {
+  const f = Math.sin(t * 20) * 6;
+  ctx.save(); ctx.translate(x, y); ctx.fillStyle = '#1b1b24';
+  for (const m of [-1, 1]) {  // wings
+    ctx.beginPath(); ctx.moveTo(m * 4, 0); ctx.lineTo(m * 24, -4 + f); ctx.lineTo(m * 18, 7); ctx.closePath(); ctx.fill();
+  }
+  ctx.beginPath(); ctx.ellipse(0, 2, 7, 12, 0, 0, Math.PI * 2); ctx.fill();          // body
+  ctx.beginPath(); ctx.moveTo(-6, 11); ctx.lineTo(0, 21); ctx.lineTo(6, 11); ctx.fill(); // tail
+  ctx.beginPath(); ctx.arc(0, -10, 6, 0, Math.PI * 2); ctx.fill();                     // head
+  ctx.fillStyle = '#f5a623';
+  ctx.beginPath(); ctx.moveTo(-3, -14); ctx.lineTo(0, -23); ctx.lineTo(3, -14); ctx.fill(); // beak
+  ctx.fillStyle = '#fff'; ctx.fillRect(-4, -12, 2, 2); ctx.fillRect(2, -12, 2, 2);         // eyes
+  ctx.restore();
+}
+
+const FOE_COLOR = { straight: '#e74c3c', zig: '#9b59b6', shooter: '#e67e22' };
+function foe(f) {
+  if (f.type === 'boss') return drawBoss(f);
+  ctx.fillStyle = FOE_COLOR[f.type];
+  ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#333'; ctx.lineWidth = 2;  // drone rotors
+  ctx.beginPath(); ctx.moveTo(f.x - f.r - 6, f.y - f.r + 2); ctx.lineTo(f.x + f.r + 6, f.y - f.r + 2); ctx.stroke();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(f.x, f.y + 2, f.r * 0.35, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawBoss(f) {
+  ctx.fillStyle = '#555c66';
+  ctx.fillRect(f.x - 60, f.y - 8, 120, 16);  // arms
+  for (const m of [-1, 1]) {                   // rotors
+    ctx.fillStyle = '#333'; ctx.beginPath(); ctx.arc(f.x + m * 60, f.y, 14, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#ddd'; ctx.lineWidth = 2; ctx.beginPath();
+    const a = f.age * 30; ctx.moveTo(f.x + m * 60 - Math.cos(a) * 18, f.y - Math.sin(a) * 4); ctx.lineTo(f.x + m * 60 + Math.cos(a) * 18, f.y + Math.sin(a) * 4); ctx.stroke();
+  }
+  ctx.fillStyle = '#8e1b1b'; ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, 7); ctx.fill();
+  ctx.fillStyle = '#ff3b3b'; ctx.beginPath(); ctx.arc(f.x, f.y + 6, 14, 0, 7); ctx.fill();  // eye
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(f.x, f.y + 6, 5, 0, 7); ctx.fill();
+}
+
+function text(s, y, size) {
+  ctx.font = `bold ${size}px sans-serif`; ctx.textAlign = 'center';
+  ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText(s, W / 2, y);
+  ctx.fillStyle = '#fff'; ctx.fillText(s, W / 2, y);
+}
+
+function draw() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#5aa9e6'); g.addColorStop(1, '#bfe3ff');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(255,255,255,.8)';
+  for (const c of clouds) { ctx.beginPath(); ctx.arc(c.x, c.y, c.s, 0, 7); ctx.arc(c.x + c.s, c.y + 5, c.s * 0.7, 0, 7); ctx.fill(); }
+
+  ctx.fillStyle = '#2c2c3a';
+  for (const s of S.shots) { ctx.beginPath(); ctx.ellipse(s.x, s.y, 2, 7, 0, 0, 7); ctx.fill(); }  // feathers
+  S.foes.forEach(foe);
+  for (const it of S.items) {
+    ctx.fillStyle = '#2ecc71'; ctx.beginPath(); ctx.arc(it.x, it.y, it.r, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('P', it.x, it.y + 5);
+  }
+  ctx.fillStyle = '#ff2d55';
+  for (const b of S.bullets) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 7); ctx.fill(); }
+  for (const s of S.sparks) { ctx.globalAlpha = s.life * 2; ctx.fillStyle = s.color; ctx.fillRect(s.x - 2, s.y - 2, 4, 4); }
+  ctx.globalAlpha = 1;
+
+  const blink = S.p.inv > 0 && Math.floor(S.p.inv * 10) % 2;
+  if (S.mode !== 'over' && !blink) crow(S.p.x, S.p.y, performance.now() / 1000);
+
+  ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#fff';
+  ctx.fillText(`점수 ${S.score}`, 10, 24);
+  ctx.textAlign = 'right'; ctx.fillText(`최고 ${best}`, W - 10, 24);
+  ctx.textAlign = 'left'; ctx.fillText('♥'.repeat(Math.max(0, S.lives)), 10, 46);
+  ctx.textAlign = 'right'; ctx.fillText(`파워 ${S.power === 4 ? 'MAX' : S.power}`, W - 10, 46);
+  const boss = S.foes.find(f => f.type === 'boss');
+  if (boss) {
+    ctx.fillStyle = '#0006'; ctx.fillRect(40, 58, W - 80, 8);
+    ctx.fillStyle = '#ff3b3b'; ctx.fillRect(40, 58, (W - 80) * boss.hp / boss.maxHp, 8);
+  }
+  if (S.warn > 0 && Math.floor(S.warn * 4) % 2) text('⚠ 보스 출현 ⚠', H / 2 - 120, 28);
+
+  if (S.mode === 'title') { text('까마귀 슈팅', H / 2 - 40, 40); text('탭 또는 스페이스로 시작', H / 2 + 10, 18); text('드래그 / 방향키로 이동', H / 2 + 36, 14); }
+  if (S.mode === 'over') { text('게임 오버', H / 2 - 30, 40); text(`점수 ${S.score}`, H / 2 + 10, 22); if (S.overT >= 0.8) text('탭해서 다시 시작', H / 2 + 46, 18); }
+}
+
+let last = performance.now();
+function loop(now) {
+  update(Math.min(0.05, (now - last) / 1000));  // cap dt so a backgrounded tab doesn't teleport everything
+  last = now;
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
